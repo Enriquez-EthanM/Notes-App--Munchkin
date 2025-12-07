@@ -16,6 +16,15 @@ export async function moveToTrash(id) {
   return response.json();
 }
 
+export async function moveToTrashWithTx(id, payload) {
+  const response = await fetch(`${BASE_URL}/${id}/trash`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return response.json();
+}
+
 export async function restoreFromTrash(id) {
   const response = await fetch(`${BASE_URL}/${id}/restore`, {
     method: 'PATCH',

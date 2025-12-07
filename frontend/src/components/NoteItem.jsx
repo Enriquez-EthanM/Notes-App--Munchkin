@@ -18,7 +18,10 @@ function NoteItem({ note, deleteNote, startEditNote, toggleFavorite, permanentDe
   return (
     <div className="note-item">
       <div className="note-content">
-        <h3 className="note-title">{note.title}</h3>
+        <h3 className="note-title">
+          {note.title}
+          {note && note.status && String(note.status).toLowerCase() === 'pending' ? ' (pending)' : ''}
+        </h3>
         <p className="note-text">{note.content}</p>
       </div>
       <div>
