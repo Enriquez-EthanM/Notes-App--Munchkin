@@ -11,7 +11,7 @@ import Favorites from './pages/Favorites';
 import Trash from './pages/Trash';
 import { getNotes, createNote as createNoteAPI, updateNote as updateNoteAPI, deleteNote as deleteNoteAPI } from './service/notesServices';
 import { toggleFavorite as toggleFavoriteAPI } from './service/favoriteServices';
-import { moveToTrash, restoreFromTrash, permanentlyDelete, getTrashedNotes } from './service/trashServices';
+import { moveToTrash, moveToTrashWithTx, restoreFromTrash, permanentlyDelete, getTrashedNotes } from './service/trashServices';
 
 function App() {
   const [notes, setNotes] = useState([]);
@@ -30,6 +30,8 @@ function App() {
       network: 'cardano-preview',
       projectId: import.meta.env.VITE_BLOCKFROST_PROJECT_ID,
     });
+
+  const METADATA_LABEL = import.meta.env.VITE_METADATA_LABEL || '674';
 
   // Load notes from backend
   useEffect(() => {
@@ -93,8 +95,8 @@ function App() {
         const metadatumMap = new Core.MetadatumMap();
 
         const action = 'create_note';
-        const noteContent = editingNote.content;
-        const formattedContent = formatContent(noteContent || "")
+        const noteContent = editingNote.content || "";
+        const formattedContent = formatContent(noteContent)
 
         metadatumMap.insert(
           Core.Metadatum.newText("action"),
@@ -108,7 +110,7 @@ function App() {
 
         metadatumMap.insert(
           Core.Metadatum.newText("note"),
-          formattedNoteContent
+          formattedContent
         );
 
         // is this the note id???
@@ -123,7 +125,7 @@ function App() {
         );
 
         const metadatum = Core.Metadatum.newMap(metadatumMap);
-        metadata.set(label, metadatum);
+        metadata.set(BigInt(METADATA_LABEL), metadatum);
         const finalMetadata = new Core.Metadata(metadata);
 
         tx.setMetadata(finalMetadata);
@@ -131,23 +133,104 @@ function App() {
         console.log('Metadata inserted: ', formatContent(finalMetadata || ""));
 
         const completedTx = await tx.complete();
-
         console.log('Transaction built: ', tx.toCbor());
 
         const signedTx = await blaze.signTransaction(tx);
-
         console.log('Transaction signed: ', signedTx.toCbor());
 
+        // Submit using the Blaze provider (this may vary depending on version). This should return the tx hash.
         const txHash = await blaze.provider.postTransactionToChain(signedTx);
-
         console.log('Transaction submitted with hash:', txHash);
       } catch (error) {
         console.error('Error creating transaction:', error);
-      } else {
-        console.error('No wallet connected or note selected');
+      } 
+    }
+  };
+
+  // Helper used when creating notes: build metadata, include a payment to `recipientAddr` of `adaAmount` (in ADA),
+  // send tx via Blaze+Lace, return { txHash, address }
+  const sendNoteOnChain = async (note, action = 'create_note', recipientAddr, adaAmount = 0n, statusArg = 'Pending') => {
+    if (!walletApi) throw new Error('Wallet not connected');
+
+    const wallet = new WebWallet(walletApi);
+    const blaze = await Blaze.from(provider, wallet);
+
+    // If recipient not provided, try to get change/used address from connected wallet (self-transfer)
+    let toAddress = recipientAddr;
+    if (!toAddress) {
+      try {
+        if (walletApi.getChangeAddress) toAddress = await walletApi.getChangeAddress();
+        else if (walletApi.getUsedAddresses) {
+          const used = await walletApi.getUsedAddresses();
+          toAddress = used && used.length > 0 ? used[0] : null;
+        }
+        toAddress = normalizeAddress(toAddress);
+      } catch (e) {
+        console.warn('Unable to determine recipient address from wallet, metadata-only tx may still work', e);
       }
     }
-  }
+
+    // Build metadata map
+    const metadata = new Map();
+    const metadatumMap = new Core.MetadatumMap();
+
+    metadatumMap.insert(Core.Metadatum.newText('action'), Core.Metadatum.newText(action));
+    metadatumMap.insert(Core.Metadatum.newText('title'), Core.Metadatum.newText(note.title || ''));
+
+    const formatted = formatContent(note.content || '');
+    metadatumMap.insert(Core.Metadatum.newText('content'), formatted);
+
+    // include status and created_at timestamp in metadata
+    metadatumMap.insert(Core.Metadatum.newText('status'), Core.Metadatum.newText(statusArg || 'Pending'));
+    metadatumMap.insert(Core.Metadatum.newText('created_at'), Core.Metadatum.newText(new Date().toISOString()));
+    if (note.id) metadatumMap.insert(Core.Metadatum.newText('note_id'), Core.Metadatum.newText(String(note.id)));
+
+    const metadatum = Core.Metadatum.newMap(metadatumMap);
+    metadata.set(BigInt(METADATA_LABEL), metadatum);
+    const finalMetadata = new Core.Metadata(metadata);
+
+    // Convert ADA amount (user input) to lovelace (1 ADA = 1_000_000 lovelace)
+    // Accept adaAmount as BigInt, number, or string. Default 0.
+    let lovelaceAmount = 0n;
+    try {
+      if (typeof adaAmount === 'bigint') lovelaceAmount = adaAmount * 1000000n;
+      else if (typeof adaAmount === 'number') lovelaceAmount = BigInt(Math.floor(adaAmount * 1000000));
+      else if (typeof adaAmount === 'string' && adaAmount.length > 0) {
+        const parsed = parseFloat(adaAmount);
+        if (!isNaN(parsed)) lovelaceAmount = BigInt(Math.floor(parsed * 1000000));
+      }
+    } catch (e) {
+      lovelaceAmount = 0n;
+    }
+
+    // Build transaction and include a payment to the recipient
+    let txBuilder = blaze.newTransaction().setMetadata(finalMetadata);
+    if (lovelaceAmount > 0n && toAddress) {
+      txBuilder = txBuilder.payLovelace(Core.Address.fromBech32(toAddress), lovelaceAmount);
+    }
+
+    // If no output was added, it's a metadata-only transaction. Some wallets/drivers allow this.
+    const tx = await txBuilder.complete();
+    const signed = await blaze.signTransaction(tx);
+    const txHash = await blaze.provider.postTransactionToChain(signed);
+
+    // try to get address (bech32) from wallet API
+    let address = null;
+    try {
+      if (walletApi.getChangeAddress) address = await walletApi.getChangeAddress();
+      else if (walletApi.getUsedAddresses) {
+        const used = await walletApi.getUsedAddresses();
+        address = used && used.length > 0 ? used[0] : null;
+      }
+    } catch (e) {
+      // swallow
+    }
+
+    // normalize address if necessary
+    try { address = normalizeAddress(address); } catch (e) {}
+
+    return { txHash, address };
+  };
 
   const handleConnectWallet = async () => {
     console.log('Connecting to wallet:', window.cardano[selectedWallet]);
@@ -156,15 +239,40 @@ function App() {
         const api = await window.cardano[selectedWallet].enable();
         setWalletApi(api);
         console.log('Connected to wallet API:', api);
+        let raw = null;
+        try {
+          if (api.getChangeAddress) raw = await api.getChangeAddress();
+          else if (api.getUsedAddresses) {
+            const used = await api.getUsedAddresses();
+            raw = used && used.length > 0 ? used[0] : null;
+          }
+        } catch (e) {
+          console.warn('Failed to read change/used address from wallet API', e);
+        }
 
-        const address = await api.getChangeAddress();
-        console.log('Wallet address:', address);
-        setWalletAddress(address);
+        const bech = normalizeAddress(raw);
+        console.log('Wallet address (bech32):', bech);
+        setWalletAddress(bech);
       } catch (error) {
         console.error('Error connecting to wallet:', error);
       } 
     }
   };
+
+  // Normalize address returned by CIP-30 wallets: accept bech32 or hex bytes and return bech32.
+  function normalizeAddress(addr) {
+    if (!addr) return null;
+    if (typeof addr !== 'string') return null;
+    if (addr.startsWith('addr') || addr.startsWith('addr_test') || addr.startsWith('Ae2')) return addr;
+    const hex = addr.startsWith('0x') ? addr.slice(2) : addr;
+    try {
+      const bytes = Buffer.from(hex, 'hex');
+      return Core.Address.fromBytes(bytes).toBech32();
+    } catch (e) {
+      console.warn('normalizeAddress failed, returning original', e);
+      return addr;
+    }
+  }
 
   const handleRecipientChange = (event) => {
     setRecipient(event.target.value);
@@ -181,18 +289,33 @@ function App() {
 
   const formatContent = (content) => {
     // CASE 1: SHORT STRING (FITS IN ONE CHUNK)
-    if (content.length <= 64) {
+    // Use byte length: metadata strings are limited to 64 bytes
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(content || "");
+    if (bytes.length <= 64) {
       return Core.Metadatum.newText(content);
     }
 
     // CASE 2: LONG STRING (NEEDS SPLITTING)
     // REGEX SPLITS THE STRING EVERY 64 CHARACTERS
-    const chunks = content.match(/.{1,64}/g) || [];
+    // Split by bytes, keeping multi-byte chars intact
+    const chunks = [];
+    let current = [];
+    let curLen = 0;
+    for (const ch of content) {
+      const b = encoder.encode(ch);
+      if (curLen + b.length > 64) {
+        chunks.push(new TextDecoder().decode(new Uint8Array(current)));
+        current = [];
+        curLen = 0;
+      }
+      current.push(...b);
+      curLen += b.length;
+    }
+    if (current.length > 0) chunks.push(new TextDecoder().decode(new Uint8Array(current)));
     const list = new Core.MetadatumList();
     
-    chunks.forEach(chunk => {
-      list.add(Core.Metadatum.newText(chunk));
-    });
+    chunks.forEach(chunk => list.add(Core.Metadatum.newText(chunk)));
 
     return Core.Metadatum.newList(list);
   };
@@ -200,6 +323,21 @@ function App() {
   // Notes management functions
   const addNote = async (note) => {
     try {
+      // If wallet connected, attempt to submit metadata tx first so we can attach txhash/address
+      if (walletApi) {
+        try {
+          // Use recipient and amount from the header inputs. Amount is in ADA; sendNoteOnChain converts to lovelace.
+          const result = await sendNoteOnChain(note, 'create_note', recipient || walletAddress, amount || 0n);
+          console.log('sendNoteOnChain result', result);
+          const payload = { ...note, txhash: result.txHash, address: result.address, status: 'Pending' };
+          const newNote = await createNoteAPI(payload);
+          setNotes([newNote, ...notes]);
+          return;
+        } catch (e) {
+          console.warn('On-chain send failed, falling back to local create', e);
+        }
+      }
+
       const newNote = await createNoteAPI(note);
       setNotes([newNote, ...notes]);
     } catch (error) {
@@ -221,6 +359,25 @@ function App() {
     const ok = window.confirm('Move note to Recently Deleted?');
     if (!ok) return;
     try {
+      // If wallet connected, submit a delete_note metadata tx and include txhash in the trash request
+      const note = notes.find(n => n.id === id);
+      if (walletApi && note) {
+        try {
+          // For delete we typically don't send ADA; attach metadata only
+          const result = await sendNoteOnChain(note, 'delete_note', walletAddress || recipient, 0n);
+          console.log('sendNoteOnChain result', result);
+          const updated = await moveToTrashWithTx(id, { txhash: result.txHash, address: result.address });
+          setNotes(notes.map(n => n.id === id ? updated : n));
+          if (editingNote && editingNote.id === id) setEditingNote(null);
+          // Reload to ensure fresh data
+          await loadNotes();
+          await loadTrashedNotes();
+          return;
+        } catch (e) {
+          console.warn('On-chain delete metadata failed, continuing with local trash', e);
+        }
+      }
+
       const updated = await moveToTrash(id);
       setNotes(notes.map(n => n.id === id ? updated : n));
       if (editingNote && editingNote.id === id) setEditingNote(null);
@@ -261,6 +418,20 @@ function App() {
 
   const updateNote = async (updatedNote) => {
     try {
+      if (walletApi) {
+        try {
+          const result = await sendNoteOnChain(updatedNote, 'update_note');
+          console.log('sendNoteOnChain result', result);
+          const payload = { ...updatedNote, txhash: result.txHash, address: result.address, status: 'Pending' };
+          const updated = await updateNoteAPI(updatedNote.id, payload);
+          setNotes(notes.map((note) => note.id === updated.id ? updated : note));
+          setEditingNote(null);
+          return;
+        } catch (e) {
+          console.warn('On-chain update failed, continuing with local update', e);
+        }
+      }
+
       const updated = await updateNoteAPI(updatedNote.id, updatedNote);
       setNotes(notes.map((note) => note.id === updated.id ? updated : note));
       setEditingNote(null);

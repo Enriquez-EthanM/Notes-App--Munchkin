@@ -29,8 +29,18 @@ export const updateNote = async (id, note) => {
 }
 
 export const deleteNote = async (id) => {
+    // For delete we may optionally send tx metadata in the body (txhash, address) if available
     const response = await fetch(`${BASE_URL}/${id}`, {
         method: "DELETE",
+    });
+    return response.ok;
+}
+
+export const deleteNoteWithTx = async (id, payload) => {
+    const response = await fetch(`${BASE_URL}/${id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
     });
     return response.ok;
 }

@@ -22,8 +22,8 @@ public class TrashController {
     }
 
     @PatchMapping("/{id}/trash")
-    public ResponseEntity<NotesEntity> moveToTrash(@PathVariable int id) {
-        NotesEntity note = trashService.moveToTrash(id);
+    public ResponseEntity<NotesEntity> moveToTrash(@PathVariable int id, @RequestBody(required = false) NotesEntity payload) {
+        NotesEntity note = trashService.moveToTrash(id, payload);
         return note != null ? ResponseEntity.ok(note) : ResponseEntity.notFound().build();
     }
 

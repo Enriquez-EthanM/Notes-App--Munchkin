@@ -19,6 +19,12 @@ public class NotesService {
                 .toList();
     }
 
+    public List<NotesEntity> getPendingNotes() {
+        return notesRepository.findAll().stream()
+                .filter(n -> n.getTxhash() != null && "Pending".equalsIgnoreCase(n.getStatus()))
+                .toList();
+    }
+
     public NotesEntity getNoteById(int id) {
         return notesRepository.findById(id).orElse(null);
     }
@@ -28,6 +34,7 @@ public class NotesService {
     }
 
     public NotesEntity createNote(NotesEntity note) {
+        if (note.getStatus() == null) note.setStatus("Pending");
         return notesRepository.save(note);
     }
 
@@ -36,13 +43,22 @@ public class NotesService {
             note.setTitle(updatedNote.getTitle());
             note.setContent(updatedNote.getContent());
             note.setUpdatedAt(updatedNote.getUpdatedAt());
+            // if a txhash was provided for this update, mark as pending so the background worker will confirm it
+            if (updatedNote.getTxhash() != null) {
+                note.setTxhash(updatedNote.getTxhash());
+                note.setAddress(updatedNote.getAddress());
+                note.setStatus("Pending");
+            }
             return notesRepository.save(note);
         }).orElse(null);
     }
 
     public boolean deleteNote(int id) {
         return notesRepository.findById(id).map(note -> {
-            notesRepository.delete(note);
+            // Instead of hard-delete, mark as trashed and pending (so the tx that caused deletion can be confirmed)
+            note.setTrashed(true);
+            note.setStatus("Pending");
+            notesRepository.save(note);
             return true;
         }).orElse(false);
     }

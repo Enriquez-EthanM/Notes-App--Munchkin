@@ -33,7 +33,15 @@ public class NotesEntity {
 
     @Column(name = "trashed")
     private Boolean trashed = false;
-    
+
+    @Column(name = "address")
+    private String address; // Cardano wallet address
+
+    @Column(name = "txhash")
+    private String txhash;  // Transaction hash (from blockchain)
+
+    @Column(name = "status")
+    private String status = "Pending"; // "pending" or "confirmed"
     //Timestamp issue fix
     @PrePersist
     protected void onCreate() {

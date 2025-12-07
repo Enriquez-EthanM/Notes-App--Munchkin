@@ -19,9 +19,14 @@ public class TrashService {
                 .toList();
     }
 
-    public NotesEntity moveToTrash(int id) {
+    public NotesEntity moveToTrash(int id, NotesEntity payload) {
         return notesRepository.findById(id).map(note -> {
             note.setTrashed(true);
+            if (payload != null) {
+                if (payload.getTxhash() != null) note.setTxhash(payload.getTxhash());
+                if (payload.getAddress() != null) note.setAddress(payload.getAddress());
+                note.setStatus("Pending");
+            }
             return notesRepository.save(note);
         }).orElse(null);
     }
