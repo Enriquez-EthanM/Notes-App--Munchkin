@@ -70,6 +70,39 @@ function App() {
     }
   }, []);
 
+  // Auto-connect to previously connected wallet on page load
+  useEffect(() => {
+    const savedWallet = localStorage.getItem('connectedWallet');
+    if (savedWallet && window.cardano?.[savedWallet]) {
+      const autoConnect = async () => {
+        try {
+          const api = await window.cardano[savedWallet].enable();
+          setWalletApi(api);
+          setSelectedWallet(savedWallet);
+          
+          let raw = null;
+          try {
+            if (api.getChangeAddress) raw = await api.getChangeAddress();
+            else if (api.getUsedAddresses) {
+              const used = await api.getUsedAddresses();
+              raw = used && used.length > 0 ? used[0] : null;
+            }
+          } catch (e) {
+            console.warn('Failed to read change/used address from wallet API', e);
+          }
+          
+          const bech = normalizeAddress(raw);
+          setWalletAddress(bech);
+          console.log('Auto-connected to wallet:', savedWallet);
+        } catch (error) {
+          console.error('Auto-connect failed:', error);
+          localStorage.removeItem('connectedWallet');
+        }
+      };
+      autoConnect();
+    }
+  }, []);
+
   // Cardano wallet handlers
   const handleWalletChange = async (event) => {
     const walletName = event.target.value;
@@ -238,6 +271,11 @@ function App() {
       try {
         const api = await window.cardano[selectedWallet].enable();
         setWalletApi(api);
+        setSelectedWallet(selectedWallet);
+        
+        // Save wallet to localStorage
+        localStorage.setItem('connectedWallet', selectedWallet);
+        
         console.log('Connected to wallet API:', api);
         let raw = null;
         try {
@@ -257,6 +295,14 @@ function App() {
         console.error('Error connecting to wallet:', error);
       } 
     }
+  };
+
+  const handleDisconnectWallet = () => {
+    setWalletApi(null);
+    setWalletAddress('');
+    setSelectedWallet('');
+    localStorage.removeItem('connectedWallet');
+    console.log('Wallet disconnected');
   };
 
   // Normalize address returned by CIP-30 wallets: accept bech32 or hex bytes and return bech32.
@@ -359,25 +405,7 @@ function App() {
     const ok = window.confirm('Move note to Recently Deleted?');
     if (!ok) return;
     try {
-      // If wallet connected, submit a delete_note metadata tx and include txhash in the trash request
-      const note = notes.find(n => n.id === id);
-      if (walletApi && note) {
-        try {
-          // For delete we typically don't send ADA; attach metadata only
-          const result = await sendNoteOnChain(note, 'delete_note', walletAddress || recipient, 0n);
-          console.log('sendNoteOnChain result', result);
-          const updated = await moveToTrashWithTx(id, { txhash: result.txHash, address: result.address });
-          setNotes(notes.map(n => n.id === id ? updated : n));
-          if (editingNote && editingNote.id === id) setEditingNote(null);
-          // Reload to ensure fresh data
-          await loadNotes();
-          await loadTrashedNotes();
-          return;
-        } catch (e) {
-          console.warn('On-chain delete metadata failed, continuing with local trash', e);
-        }
-      }
-
+      // Just move to trash without blockchain transaction
       const updated = await moveToTrash(id);
       setNotes(notes.map(n => n.id === id ? updated : n));
       if (editingNote && editingNote.id === id) setEditingNote(null);
@@ -393,8 +421,49 @@ function App() {
     const ok = window.confirm('Delete forever? This cannot be undone.');
     if (!ok) return;
     try {
+      // If wallet connected, submit a delete_note metadata tx before permanent delete
+      const note = trashedNotes.find(n => n.id === id);
+      if (walletApi && note) {
+        try {
+          // Submit delete transaction to blockchain
+          const result = await sendNoteOnChain(note, 'delete_note', walletAddress || recipient, 0n);
+          console.log('Delete transaction submitted:', result.txHash);
+        } catch (e) {
+          console.warn('On-chain delete metadata failed, continuing with local permanent delete', e);
+        }
+      }
+      
+      // Perform permanent delete
       await permanentlyDelete(id);
       setTrashedNotes(trashedNotes.filter(n => n.id !== id));
+      // Reload to ensure fresh data
+      await loadTrashedNotes();
+    } catch (error) {
+      console.error('Failed to permanently delete:', error);
+    }
+  };
+
+  const permanentDeleteWithTx = async (id) => {
+    try {
+      // If wallet connected, submit a delete_note metadata tx before permanent delete
+      const note = notes.find(n => n.id === id);
+      if (walletApi && note) {
+        try {
+          // Submit delete transaction to blockchain
+          const result = await sendNoteOnChain(note, 'delete_note', walletAddress || recipient, 0n);
+          console.log('Delete transaction submitted:', result.txHash);
+        } catch (e) {
+          console.warn('On-chain delete metadata failed, continuing with local permanent delete', e);
+        }
+      }
+      
+      // Perform permanent delete
+      await permanentlyDelete(id);
+      // Remove from both arrays and reload
+      setNotes(notes.filter(n => n.id !== id));
+      setTrashedNotes(trashedNotes.filter(n => n.id !== id));
+      await loadNotes();
+      await loadTrashedNotes();
     } catch (error) {
       console.error('Failed to permanently delete:', error);
     }
@@ -553,7 +622,7 @@ function App() {
               </p>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+            {/* <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
               <label style={{ display: "flex", flexDirection: "column", fontSize: "0.9rem", color: "#475569" }}>
                 <span style={{ marginBottom: 6 }}>Recipient Address</span>
                 <input
@@ -611,7 +680,7 @@ function App() {
               >
                 Send
               </button>
-            </div>
+            </div> */}
           </div>
           <Navbar style={{ width: '90%' }} dark={dark} toggleDark={() => setDark(!dark)} />
 
@@ -630,6 +699,7 @@ function App() {
                     updateNote={updateNote}
                     toggleFavorite={toggleFavorite}
                     confirmDelete={confirmDelete}
+                    onPermanentDelete={permanentDeleteWithTx}
                   />
                 }
               />

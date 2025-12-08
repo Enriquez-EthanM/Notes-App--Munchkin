@@ -2,7 +2,7 @@ import NoteForm from "../components/NoteForm";
 import NoteList from "../components/NoteList";
 import "./css/NotesPage.css";
 
-function NotesPage({ notes, addNote, deleteNote, editingNote, startEditNote, updateNote, toggleFavorite, confirmDelete }) {
+function NotesPage({ notes, addNote, deleteNote, editingNote, startEditNote, updateNote, toggleFavorite, confirmDelete, onPermanentDelete }) {
   return (
     <div className="notes-page">
       <div className="notes-form-section">
@@ -21,6 +21,7 @@ function NotesPage({ notes, addNote, deleteNote, editingNote, startEditNote, upd
             startEditNote={startEditNote}
             toggleFavorite={toggleFavorite}
             permanentDelete={deleteNote}
+            onPermanentDelete={onPermanentDelete}
           />
       </div>
     </div>
