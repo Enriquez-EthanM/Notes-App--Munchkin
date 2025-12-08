@@ -18,7 +18,7 @@ function App() {
   const [trashedNotes, setTrashedNotes] = useState([]);
   const [editingNote, setEditingNote] = useState(null);
   const [dark, setDark] = useState(false);
-
+  let refreshTimer = null;
   // Cardano wallet states
   const [wallets, setWallets] = useState([]);
   const [walletApi, setWalletApi] = useState(null);
@@ -56,6 +56,15 @@ function App() {
       console.error('Failed to load trashed notes:', error);
     }
   };
+
+  const refreshNotesDebounced = () => {
+  if (refreshTimer) clearTimeout(refreshTimer);
+
+  refreshTimer = setTimeout(() => {
+    loadNotes();
+    loadTrashedNotes();
+  }, 300); // slight delay prevents stale overwrite
+};
 
   // Dark mode toggle
   useEffect(() => {
@@ -391,31 +400,35 @@ function App() {
     }
   };
 
-  const deleteNote = async (id) => {
-    try {
-      await deleteNoteAPI(id);
-      setNotes(notes.filter((note) => note.id !== id));
-      if (editingNote && editingNote.id === id) setEditingNote(null);
-    } catch (error) {
-      console.error('Failed to delete note:', error);
-    }
+  const deleteNote = (id) => {
+    //UI updates first without waiting for API
+    setNotes(prev => prev.filter(n => n.id !== id));
+
+    //API call sa backgrounnd and ui doesnt wait for api call to finish
+    moveToTrash(id).catch(err => console.error(err));
+    //ngano ga wait pa og api calls during ui update? -ethan
   };
 
-  const confirmDelete = async (id) => {
+  const confirmDelete = (id) => {
     const ok = window.confirm('Move note to Recently Deleted?');
     if (!ok) return;
-    try {
-      // Just move to trash without blockchain transaction
-      const updated = await moveToTrash(id);
-      setNotes(notes.map(n => n.id === id ? updated : n));
-      if (editingNote && editingNote.id === id) setEditingNote(null);
-      // Reload to ensure fresh data
-      await loadNotes();
-      await loadTrashedNotes();
-    } catch (error) {
-      console.error('Failed to move to trash:', error);
-    }
+
+    //UI update first
+    setNotes(prev =>
+      prev.map(n => n.id === id ? { ...n, trashed: true } : n)
+    );
+
+    if (editingNote?.id === id) setEditingNote(null);
+
+    //async call behind ui udpate
+    moveToTrash(id)
+      .then(() => {
+        //added debounce function to prevent stale overwrites
+        refreshNotesDebounced();
+      })
+      .catch(err => console.error("moveToTrash failed:", err));
   };
+
 
   const purgeNote = async (id) => {
     const ok = window.confirm('Delete forever? This cannot be undone.');
@@ -469,17 +482,11 @@ function App() {
     }
   };
 
-  const restoreNote = async (id) => {
-    try {
-      const restored = await restoreFromTrash(id);
-      setTrashedNotes(trashedNotes.filter(n => n.id !== id));
-      // Reload to ensure fresh data
-      await loadNotes();
-      await loadTrashedNotes();
-    } catch (error) {
-      console.error('Failed to restore note:', error);
-    }
-  };
+const restoreNote = (id) => {
+  setTrashedNotes(prev => prev.filter(n => n.id !== id));
+
+  restoreFromTrash(id).catch(err => console.error(err));
+};
 
   const startEditNote = (note) => {
     setEditingNote(note);
